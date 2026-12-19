@@ -2134,41 +2134,81 @@ manualMode=true;
 
 function notifyCard(message,ms=3200){clearTimeout(fadeHint);$('note').textContent=message;$('note').style.opacity=1;fadeHint=setTimeout(()=>$('note').style.opacity=0,ms)}
 let onlineStartTime=0;
-async function getAsset6(name){
+const tracks6=[{buf:null,done:false,job:null},{buf:null,done:false,job:null}];
+function feed6(track){
+ const a=track.job,buf=track.buf;
+ if(!a||!buf||a.complete||!ac)return;
+ const now=ac.currentTime;
+ let end=a.limit,head=Math.max(a.queued,now-a.began+a.skip);
+ if(head>=end){a.complete=true;return}
+ const looping=a.loop&&track.done;
+ const tail=looping?Infinity:Math.min(end,buf.duration-(track.done?0:.12));
+ if(tail<=head+.001)return;
+ const src=ac.createBufferSource();src.buffer=buf;src.loop=looping;src.track=track;
+ src.connect(master);
+ const when=Math.max(now,a.began+head-a.skip);
+ if(looping)src.start(when,head%buf.duration);else src.start(when,head,tail-head);
+ sources.push(src);src.onended=()=>sources=sources.filter(x=>x!==src);
+ a.queued=tail;a.complete=looping||tail>=end-.001;
+}
+function stopTrack6(track){
+ track.job=null;
+ for(let s of sources)if(s.track===track)try{s.stop()}catch{}
+ sources=sources.filter(s=>s.track!==track)
+}
+function stopSound(){for(let t of tracks6)stopTrack6(t)}
+function tonePart(buf,offset,dur,loop=false){
+ if(!ac)return;
+ let track=tracks6[loop?1:0];stopTrack6(track);
+ track.job={began:ac.currentTime,skip:offset,queued:offset,limit:loop?Infinity:offset+dur,loop,complete:false};
+ feed6(track)
+}
+async function getAsset6(name,receive=null){
  for(let i=0;i<3;i++){
-   let ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),i?18000:12500);
-   try{
-     let response=await fetch(name,{signal:ctrl.signal});
-     if(!response.ok)throw new Error('HTTP '+response.status);
-     return await response.arrayBuffer()
-   }catch(e){if(i===2)throw e}finally{clearTimeout(timer)}
+  let ctrl=new AbortController(),timer;
+  const restart=()=>{clearTimeout(timer);timer=setTimeout(()=>ctrl.abort(),42000)};
+  restart();
+  try{
+   const response=await fetch(name,{signal:ctrl.signal});
+   if(!response.ok)throw new Error('HTTP '+response.status);
+   if(!receive||!response.body?.getReader)return await response.arrayBuffer();
+   const reader=response.body.getReader(),chunks=[];
+   let length=0,next=86000;
+   for(;;){
+    let part=await reader.read();
+    if(part.done)break;
+    restart();chunks.push(part.value);length+=part.value.byteLength;
+    if(length>=next){
+     next=length+(length<220000?108000:159000);
+     receive(new Blob(chunks))
+    }
+   }
+   return await new Blob(chunks).arrayBuffer()
+  }catch(e){if(i===2)throw e}finally{clearTimeout(timer)}
  }
 }
 async function setupSound(){
  try{
-   ac=new (window.AudioContext||window.webkitAudioContext)();master=ac.createGain();master.connect(ac.destination);master.gain.value=mute?0:1;
-   await Promise.all(['chimes.m4a','piano.m4a'].map(async (path,i)=>{
-     const buf=await ac.decodeAudioData(await getAsset6(path));
-     if(i){
-       musicBuffer=buf;
-       if(playing)tonePart(buf,((onlineStartTime>=readyAt?17.5:onlineStartTime)+progress-onlineStartTime)%buf.duration,0,true);
-     }else{
-       fxBuffer=buf;
-       if(playing&&progress<33.92&&lastHit<0)tonePart(buf,progress,33.947-progress);
-       if(playing&&lastHit>0&&progress-lastHit<3.4){
-        let q=progress-lastHit; tonePart(buf,34+((active5+7)%8)*3.75-.012+q,3.675-q)
-       }
-     }
-   }))
- }catch(e){console.warn('Audio',e);if(!fxBuffer&&!musicBuffer)musicBtn.hidden=true;notifyCard('声音暂时未能载入，可继续观看动画',3200)}
+  ac=new (window.AudioContext||window.webkitAudioContext)();master=ac.createGain();master.connect(ac.destination);master.gain.value=mute?0:1;
+  await Promise.all(['chimes.m4a','piano.m4a'].map(async (path,i)=>{
+   let track=tracks6[i],busy=false,supported=true;
+   const put=(buf,done)=>{
+    if(track.done||!done&&(buf.duration>63||buf.duration<=(track.buf?.duration||0)))return;
+    track.buf=buf;track.done=done;
+    if(i)musicBuffer=buf;else fxBuffer=buf;
+    feed6(track)
+   };
+   const bytes=await getAsset6(path,async blob=>{
+    if(!supported||busy||track.done)return;
+    busy=true;
+    try{const buf=await ac.decodeAudioData(await blob.arrayBuffer());put(buf,false)}
+    catch{supported=false}finally{busy=false}
+   });
+   put(await ac.decodeAudioData(bytes),true)
+  }));return true
+ }catch(e){console.warn('Audio',e);if(!fxBuffer&&!musicBuffer)musicBtn.hidden=true;notifyCard('声音暂时未能载入，可继续观看动画',3200);return false}
 }
 
-function tonePart(buf,offset,dur,loop=false){
- if(!buf)return;
- let s=ac.createBufferSource();s.buffer=buf;s.loop=loop;s.connect(master);
- if(loop)s.start(0,offset);else s.start(0,offset,dur);sources.push(s);s.onended=()=>sources=sources.filter(x=>x!==s)
-}
-function stopSound(){for(let s of sources){try{s.stop()}catch{}}sources=[]}
 const mobile5=window.matchMedia('(max-width:720px) and (orientation:portrait) and (min-height:492px)');
 const zoom5=document.createElement('button');let portrait5=false;
 zoom5.id='zoom5';zoom5.className='unit';zoom5.hidden=true;$('control').appendChild(zoom5);
@@ -2230,7 +2270,7 @@ function toggle(x=640,y=340,dir=1){
  lastClick=lastHit=progress;
  webHitX=portrait5&&x===640?302:x;webHitY=portrait5&&y===340?604:y;prev5=active5;active5=(prev5+dir+8)%8;
  let offset=34+((active5+7)%8)*3.75-.012;
- if(fxBuffer)for(let a of sources)if(a.buffer===fxBuffer)try{a.stop(ac.currentTime+.028)}catch{}
+
  tonePart(fxBuffer,offset,3.675);
  $('note').style.opacity=0;
  skipBtn.textContent='下一幕 · '+names5[(active5+1)%8];
@@ -2265,8 +2305,8 @@ function run(now){
  requestAnimationFrame(run)
 }
 let idleAt=0;document.addEventListener('visibilitychange',()=>{if(!playing)return;if(document.hidden){idleAt=performance.now()/1000;ac?.suspend().catch(()=>{})}else{if(idleAt)initAt+=performance.now()/1000-idleAt;idleAt=0;ac?.resume().catch(()=>{})}});
-setupSound();window.loaded.then(()=>{available=true;startBtn.disabled=false;startBtn.textContent='播放动画';out.style.cursor='pointer';requestAnimationFrame(run)
+const audioReady6=setupSound();window.loaded.then(()=>{available=true;startBtn.disabled=false;startBtn.textContent='播放动画';out.style.cursor='pointer';requestAnimationFrame(run)
  }).catch(()=>{startBtn.disabled=false;startBtn.textContent='重新载入贺卡';startBtn.onclick=()=>location.reload()});
- if('serviceWorker' in navigator)window.addEventListener('load',()=>setTimeout(()=>navigator.serviceWorker.register('./offline.js',{scope:'./'}).catch(()=>{}),4500));
+ if('serviceWorker' in navigator)Promise.all([audioReady6,window.loaded]).then(([ok])=>ok&&navigator.serviceWorker.register('./offline.js',{scope:'./'})).catch(()=>{});
 
 </script></body></html>
